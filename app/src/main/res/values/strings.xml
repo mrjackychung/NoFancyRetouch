@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NoFancyRetouch</string>
+    <string name="hint_pick">点击这里或下方「选图」开始\n然后用手指在图上推动即可液化</string>
+    <string name="brush_size">笔刷</string>
+    <string name="strength">力度</string>
+    <string name="pick">选图</string>
+    <string name="undo">撤销</string>
+    <string name="reset">重置</string>
+    <string name="compare">按住对比</string>
+    <string name="save">保存</string>
+    <string name="saved">已保存到相册 Pictures/NoFancyRetouch</string>
+    <string name="save_failed">保存失败</string>
+    <string name="load_failed">图片读取失败</string>
+</resources>

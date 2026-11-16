@@ -1,0 +1,237 @@
+package com.mrjackychung.nofancyretouch
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.util.AttributeSet
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Free-form liquify canvas.
+ *
+ * The photo is drawn through a mesh. Dragging a finger pushes the mesh vertices
+ * around the finger along the drag direction, with a smooth falloff. The mesh
+ * lives in bitmap pixel coordinates, so exporting just draws the same mesh onto
+ * a bitmap of the original size.
+ */
+class LiquifyView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : View(context, attrs) {
+
+    private var bitmap: Bitmap? = null
+    private var cols = 0
+    private var rows = 0
+    private var verts = FloatArray(0)
+    private var origVerts = FloatArray(0)
+    private val undoStack = ArrayDeque<FloatArray>()
+
+    private val viewMatrix = Matrix()
+    private val inverse = Matrix()
+    private var scale = 1f
+
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * resources.displayMetrics.density
+        color = Color.WHITE
+    }
+    private val ringShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4f * resources.displayMetrics.density
+        color = 0x66000000
+    }
+
+    /** Brush radius in dp. */
+    var brushRadiusDp = 48f
+    /** 0..1, how much of the finger movement is transferred to the pixels. */
+    var strength = 0.8f
+
+    var showOriginal = false
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    var onHistoryChanged: (() -> Unit)? = null
+
+    private var touching = false
+    private var touchX = 0f
+    private var touchY = 0f
+    private var lastBx = 0f
+    private var lastBy = 0f
+
+    val hasImage get() = bitmap != null
+    val canUndo get() = undoStack.isNotEmpty()
+
+    fun setImage(bm: Bitmap) {
+        bitmap = bm
+        val w = bm.width.toFloat()
+        val h = bm.height.toFloat()
+        val cell = max(w, h) / 90f
+        cols = ceil(w / cell).toInt().coerceAtLeast(2)
+        rows = ceil(h / cell).toInt().coerceAtLeast(2)
+        verts = FloatArray((cols + 1) * (rows + 1) * 2)
+        var i = 0
+        for (y in 0..rows) {
+            for (x in 0..cols) {
+                verts[i++] = w * x / cols
+                verts[i++] = h * y / rows
+            }
+        }
+        origVerts = verts.clone()
+        undoStack.clear()
+        updateMatrix()
+        onHistoryChanged?.invoke()
+        invalidate()
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        verts = undoStack.removeLast()
+        onHistoryChanged?.invoke()
+        invalidate()
+    }
+
+    fun reset() {
+        if (!hasImage) return
+        if (!verts.contentEquals(origVerts)) {
+            pushUndo()
+            verts = origVerts.clone()
+            onHistoryChanged?.invoke()
+            invalidate()
+        }
+    }
+
+    /** Renders the liquified image at the bitmap's own resolution. */
+    fun renderResult(): Bitmap? {
+        val src = bitmap ?: return null
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmapMesh(src, cols, rows, verts, 0, null, 0, bitmapPaint)
+        return out
+    }
+
+    private fun pushUndo() {
+        undoStack.addLast(verts.clone())
+        if (undoStack.size > 30) undoStack.removeFirst()
+    }
+
+    private fun updateMatrix() {
+        val bm = bitmap ?: return
+        if (width == 0 || height == 0) return
+        val src = RectF(0f, 0f, bm.width.toFloat(), bm.height.toFloat())
+        val dst = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        viewMatrix.setRectToRect(src, dst, Matrix.ScaleToFit.CENTER)
+        viewMatrix.invert(inverse)
+        val v = FloatArray(9)
+        viewMatrix.getValues(v)
+        scale = v[Matrix.MSCALE_X]
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateMatrix()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val bm = bitmap ?: return
+        canvas.save()
+        canvas.concat(viewMatrix)
+        canvas.drawBitmapMesh(
+            bm, cols, rows,
+            if (showOriginal) origVerts else verts,
+            0, null, 0, bitmapPaint
+        )
+        canvas.restore()
+
+        if (touching) {
+            val r = brushRadiusDp * resources.displayMetrics.density
+            canvas.drawCircle(touchX, touchY, r, ringShadow)
+            canvas.drawCircle(touchX, touchY, r, ringPaint)
+        }
+    }
+
+    private fun toBitmap(x: Float, y: Float): FloatArray {
+        val p = floatArrayOf(x, y)
+        inverse.mapPoints(p)
+        return p
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (bitmap == null) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                pushUndo()
+                touching = true
+                touchX = event.x
+                touchY = event.y
+                val p = toBitmap(event.x, event.y)
+                lastBx = p[0]; lastBy = p[1]
+                invalidate()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                for (i in 0 until event.historySize) {
+                    val p = toBitmap(event.getHistoricalX(i), event.getHistoricalY(i))
+                    push(p[0], p[1])
+                }
+                val p = toBitmap(event.x, event.y)
+                push(p[0], p[1])
+                touchX = event.x
+                touchY = event.y
+                invalidate()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                touching = false
+                onHistoryChanged?.invoke()
+                invalidate()
+            }
+        }
+        return true
+    }
+
+    /** Pushes vertices near (lastB) toward (tx, ty). All in bitmap coordinates. */
+    private fun push(tx: Float, ty: Float) {
+        val bm = bitmap ?: return
+        val dx = tx - lastBx
+        val dy = ty - lastBy
+        if (dx == 0f && dy == 0f) return
+
+        val radius = brushRadiusDp * resources.displayMetrics.density / scale
+        val r2 = radius * radius
+        val maxX = bm.width.toFloat()
+        val maxY = bm.height.toFloat()
+
+        // Only visit the rows/cols that can be inside the brush.
+        val cellW = maxX / cols
+        val cellH = maxY / rows
+        val x0 = ((lastBx - radius) / cellW).toInt().coerceIn(0, cols)
+        val x1 = ceil((lastBx + radius) / cellW).toInt().coerceIn(0, cols)
+        val y0 = ((lastBy - radius) / cellH).toInt().coerceIn(0, rows)
+        val y1 = ceil((lastBy + radius) / cellH).toInt().coerceIn(0, rows)
+
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                val idx = (y * (cols + 1) + x) * 2
+                val vx = verts[idx] - lastBx
+                val vy = verts[idx + 1] - lastBy
+                val d2 = vx * vx + vy * vy
+                if (d2 >= r2) continue
+                val t = 1f - d2 / r2
+                val w = t * t * strength
+                verts[idx] = min(maxX, max(0f, verts[idx] + dx * w))
+                verts[idx + 1] = min(maxY, max(0f, verts[idx + 1] + dy * w))
+            }
+        }
+        lastBx = tx
+        lastBy = ty
+    }
+}
