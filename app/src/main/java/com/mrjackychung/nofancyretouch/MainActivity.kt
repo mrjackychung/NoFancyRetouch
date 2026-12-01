@@ -1,6 +1,7 @@
 package com.mrjackychung.nofancyretouch
 
 import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -30,6 +31,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnReset: Button
     private lateinit var btnSave: Button
     private lateinit var btnCompare: Button
+    private lateinit var sliderBrightness: Slider
 
     private val io = Executors.newSingleThreadExecutor()
 
@@ -47,6 +49,7 @@ class MainActivity : AppCompatActivity() {
         btnReset = findViewById(R.id.btnReset)
         btnSave = findViewById(R.id.btnSave)
         btnCompare = findViewById(R.id.btnCompare)
+        sliderBrightness = findViewById(R.id.sliderBrightness)
 
         findViewById<Button>(R.id.btnPick).setOnClickListener {
             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -59,9 +62,16 @@ class MainActivity : AppCompatActivity() {
         findViewById<Slider>(R.id.sliderStrength).addOnChangeListener { _, v, _ ->
             liquify.strength = v
         }
+        sliderBrightness.addOnChangeListener { _, v, _ ->
+            liquify.brightness = v
+            refreshButtons()
+        }
 
         btnUndo.setOnClickListener { liquify.undo() }
-        btnReset.setOnClickListener { liquify.reset() }
+        btnReset.setOnClickListener {
+            liquify.reset()
+            sliderBrightness.value = 0f
+        }
         btnSave.setOnClickListener { save() }
 
         btnCompare.setOnTouchListener { v, e ->
@@ -77,12 +87,29 @@ class MainActivity : AppCompatActivity() {
 
         liquify.onHistoryChanged = { refreshButtons() }
         refreshButtons()
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    // Lets the app appear in Google Photos' Share / Edit with / Open with lists.
+    @Suppress("DEPRECATION")
+    private fun handleIntent(intent: Intent?) {
+        val uri: Uri? = when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> intent.data
+            else -> null
+        }
+        if (uri != null) loadImage(uri)
     }
 
     private fun refreshButtons() {
         val has = liquify.hasImage
         btnUndo.isEnabled = liquify.canUndo
-        btnReset.isEnabled = has && liquify.canUndo
+        btnReset.isEnabled = has && (liquify.canUndo || liquify.brightness != 0f)
         btnSave.isEnabled = has
         btnCompare.isEnabled = has
     }
@@ -104,6 +131,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 runOnUiThread {
                     liquify.setImage(bm)
+                    sliderBrightness.value = 0f
                     hint.visibility = View.GONE
                     refreshButtons()
                 }

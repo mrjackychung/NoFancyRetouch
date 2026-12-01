@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -20,7 +22,7 @@ import kotlin.math.min
  * The photo is drawn through a mesh. Dragging a finger pushes the mesh vertices
  * around the finger along the drag direction, with a smooth falloff. The mesh
  * lives in bitmap pixel coordinates, so exporting just draws the same mesh onto
- * a bitmap of the original size.
+ * a bitmap of the original size. Brightness is a color filter on the same paint.
  */
 class LiquifyView @JvmOverloads constructor(
     context: Context,
@@ -52,8 +54,29 @@ class LiquifyView @JvmOverloads constructor(
 
     /** Brush radius in dp. */
     var brushRadiusDp = 48f
+
     /** 0..1, how much of the finger movement is transferred to the pixels. */
     var strength = 0.8f
+
+    private var brightnessFilter: ColorMatrixColorFilter? = null
+
+    /** -100..100, added to each RGB channel (0 = unchanged). */
+    var brightness = 0f
+        set(value) {
+            field = value
+            val o = value * 2.55f
+            brightnessFilter = if (value == 0f) null else ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        1f, 0f, 0f, 0f, o,
+                        0f, 1f, 0f, 0f, o,
+                        0f, 0f, 1f, 0f, o,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+            invalidate()
+        }
 
     var showOriginal = false
         set(value) {
@@ -111,10 +134,11 @@ class LiquifyView @JvmOverloads constructor(
         }
     }
 
-    /** Renders the liquified image at the bitmap's own resolution. */
+    /** Renders the liquified image (with brightness) at the bitmap's own resolution. */
     fun renderResult(): Bitmap? {
         val src = bitmap ?: return null
         val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        bitmapPaint.colorFilter = brightnessFilter
         Canvas(out).drawBitmapMesh(src, cols, rows, verts, 0, null, 0, bitmapPaint)
         return out
     }
@@ -143,6 +167,7 @@ class LiquifyView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         val bm = bitmap ?: return
+        bitmapPaint.colorFilter = if (showOriginal) null else brightnessFilter
         canvas.save()
         canvas.concat(viewMatrix)
         canvas.drawBitmapMesh(
@@ -210,7 +235,6 @@ class LiquifyView @JvmOverloads constructor(
         val maxX = bm.width.toFloat()
         val maxY = bm.height.toFloat()
 
-        // Only visit the rows/cols that can be inside the brush.
         val cellW = maxX / cols
         val cellH = maxY / rows
         val x0 = ((lastBx - radius) / cellW).toInt().coerceIn(0, cols)

@@ -19,16 +19,18 @@
 
 - 相册选图
 - 手指推动即液化(不依赖人脸识别,脸、腰、腿、背景都能推)
-- 笔刷大小、力度两个滑块
+- 笔刷大小、力度滑块
+- 亮度调节(-100 ~ +100),预览和导出都生效
 - 撤销(最多 30 步)、一键重置
 - 按住「按住对比」按钮查看原图
+- 出现在 Google 相册等应用的「分享 / 编辑方式 / 打开方式」列表中
 - 保存到相册 `Pictures/NoFancyRetouch`
 
 ## 原理
 
-图片被切成约 90 × N 的网格,通过 `Canvas.drawBitmapMesh` 绘制。手指拖动时,笔刷圆内的网格顶点沿手指移动方向位移,位移量按 `(1 - d²/R²)²` 平滑衰减(中心推得多,边缘逐渐过渡到 0)。导出时在原图分辨率上用同一张网格再绘制一次。
+图片被切成约 90 × N 的网格,通过 `Canvas.drawBitmapMesh` 绘制。手指拖动时,笔刷圆内的网格顶点沿手指移动方向位移,位移量按 `(1 - d²/R²)²` 平滑衰减(中心推得多,边缘逐渐过渡到 0)。亮度通过 `ColorMatrixColorFilter` 给 RGB 通道加偏移实现。导出时在原图分辨率上用同一张网格再绘制一次。
 
-核心代码只有一个文件:[`LiquifyView.kt`](app/src/main/java/com/mrjackychung/nofancyretouch/LiquifyView.kt)。
+核心代码:[`LiquifyView.kt`](app/src/main/java/com/mrjackychung/nofancyretouch/LiquifyView.kt)。
 
 ## 自行编译
 
@@ -37,7 +39,7 @@
 gradle assembleRelease
 ```
 
-推送 `v*` 标签(如 `v1.0.0`)会触发 GitHub Actions 自动编译并发布到 Releases。
+推送 `v*` 标签(如 `v1.1.0`)会触发 GitHub Actions 自动编译并发布到 Releases。
 
 ## 许可
 

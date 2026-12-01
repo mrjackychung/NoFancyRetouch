@@ -4,6 +4,7 @@
     <string name="hint_pick">点击这里或下方「选图」开始\n然后用手指在图上推动即可液化</string>
     <string name="brush_size">笔刷</string>
     <string name="strength">力度</string>
+    <string name="brightness">亮度</string>
     <string name="pick">选图</string>
     <string name="undo">撤销</string>
     <string name="reset">重置</string>
