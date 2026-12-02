@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import kotlin.math.ceil
 import kotlin.math.max
@@ -39,6 +40,27 @@ class LiquifyView @JvmOverloads constructor(
     private val viewMatrix = Matrix()
     private val inverse = Matrix()
     private var scale = 1f
+    private var fitScale = 1f
+    private val maxZoom = 8f
+
+    private var gesturing = false
+    private var lastFocusX = 0f
+    private var lastFocusY = 0f
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val cur = scale
+                val target = (cur * detector.scaleFactor).coerceIn(fitScale, fitScale * maxZoom)
+                val f = target / cur
+                viewMatrix.postScale(f, f, detector.focusX, detector.focusY)
+                clampMatrix()
+                invalidate()
+                return true
+            }
+        }
+    )
 
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -148,16 +170,50 @@ class LiquifyView @JvmOverloads constructor(
         if (undoStack.size > 30) undoStack.removeFirst()
     }
 
+    /** Resets zoom/pan so the whole image fits the view. */
     private fun updateMatrix() {
         val bm = bitmap ?: return
         if (width == 0 || height == 0) return
         val src = RectF(0f, 0f, bm.width.toFloat(), bm.height.toFloat())
         val dst = RectF(0f, 0f, width.toFloat(), height.toFloat())
         viewMatrix.setRectToRect(src, dst, Matrix.ScaleToFit.CENTER)
+        refreshMatrix()
+        fitScale = scale
+    }
+
+    private fun refreshMatrix() {
         viewMatrix.invert(inverse)
         val v = FloatArray(9)
         viewMatrix.getValues(v)
         scale = v[Matrix.MSCALE_X]
+    }
+
+    /** Keeps the image from being dragged out of view (centers it when smaller than the view). */
+    private fun clampMatrix() {
+        val bm = bitmap ?: return
+        val r = RectF(0f, 0f, bm.width.toFloat(), bm.height.toFloat())
+        viewMatrix.mapRect(r)
+        var dx = 0f
+        var dy = 0f
+        if (r.width() <= width) dx = (width - r.width()) / 2f - r.left
+        else if (r.left > 0f) dx = -r.left
+        else if (r.right < width) dx = width - r.right
+        if (r.height() <= height) dy = (height - r.height()) / 2f - r.top
+        else if (r.top > 0f) dy = -r.top
+        else if (r.bottom < height) dy = height - r.bottom
+        viewMatrix.postTranslate(dx, dy)
+        refreshMatrix()
+    }
+
+    private fun focusOf(e: MotionEvent, skip: Int = -1): FloatArray {
+        var sx = 0f
+        var sy = 0f
+        var n = 0
+        for (i in 0 until e.pointerCount) {
+            if (i == skip) continue
+            sx += e.getX(i); sy += e.getY(i); n++
+        }
+        return if (n == 0) floatArrayOf(lastFocusX, lastFocusY) else floatArrayOf(sx / n, sy / n)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -192,8 +248,10 @@ class LiquifyView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (bitmap == null) return false
+        scaleDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                gesturing = false
                 parent?.requestDisallowInterceptTouchEvent(true)
                 pushUndo()
                 touching = true
@@ -203,20 +261,52 @@ class LiquifyView @JvmOverloads constructor(
                 lastBx = p[0]; lastBy = p[1]
                 invalidate()
             }
-            MotionEvent.ACTION_MOVE -> {
-                for (i in 0 until event.historySize) {
-                    val p = toBitmap(event.getHistoricalX(i), event.getHistoricalY(i))
-                    push(p[0], p[1])
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!gesturing) {
+                    gesturing = true
+                    if (touching) {
+                        // A second finger means zoom/pan, not a brush stroke: drop the stroke.
+                        if (undoStack.isNotEmpty()) verts = undoStack.removeLast()
+                        touching = false
+                        onHistoryChanged?.invoke()
+                    }
                 }
-                val p = toBitmap(event.x, event.y)
-                push(p[0], p[1])
-                touchX = event.x
-                touchY = event.y
+                val f = focusOf(event)
+                lastFocusX = f[0]; lastFocusY = f[1]
                 invalidate()
             }
+            MotionEvent.ACTION_MOVE -> {
+                if (gesturing) {
+                    if (event.pointerCount >= 2) {
+                        val f = focusOf(event)
+                        viewMatrix.postTranslate(f[0] - lastFocusX, f[1] - lastFocusY)
+                        lastFocusX = f[0]; lastFocusY = f[1]
+                        clampMatrix()
+                        invalidate()
+                    }
+                } else {
+                    for (i in 0 until event.historySize) {
+                        val p = toBitmap(event.getHistoricalX(i), event.getHistoricalY(i))
+                        push(p[0], p[1])
+                    }
+                    val p = toBitmap(event.x, event.y)
+                    push(p[0], p[1])
+                    touchX = event.x
+                    touchY = event.y
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                // Recompute the focus without the lifted finger so the view doesn't jump.
+                val f = focusOf(event, skip = event.actionIndex)
+                lastFocusX = f[0]; lastFocusY = f[1]
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                touching = false
-                onHistoryChanged?.invoke()
+                if (touching) {
+                    touching = false
+                    onHistoryChanged?.invoke()
+                }
+                gesturing = false
                 invalidate()
             }
         }

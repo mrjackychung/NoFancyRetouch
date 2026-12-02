@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">NoFancyRetouch</string>
-    <string name="hint_pick">点击这里或下方「选图」开始\n然后用手指在图上推动即可液化</string>
+    <string name="hint_pick">点击这里或下方「选图」开始\n然后用手指在图上推动即可液化\n双指可放大、缩小和移动画面</string>
     <string name="brush_size">笔刷</string>
     <string name="strength">力度</string>
     <string name="brightness">亮度</string>
