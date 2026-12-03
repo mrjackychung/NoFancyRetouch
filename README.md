@@ -29,7 +29,7 @@
 
 ## 原理
 
-图片被切成约 90 × N 的网格,通过 `Canvas.drawBitmapMesh` 绘制。手指拖动时,笔刷圆内的网格顶点沿手指移动方向位移,位移量按 `(1 - d²/R²)²` 平滑衰减(中心推得多,边缘逐渐过渡到 0)。亮度通过 `ColorMatrixColorFilter` 给 RGB 通道加偏移实现。导出时在原图分辨率上用同一张网格再绘制一次。
+图片被切成约 120 × N 的网格,通过 `Canvas.drawBitmapMesh` 绘制。手指拖动时,笔刷圆内的网格顶点沿手指移动方向位移,位移力度是羽状「平台 + 柔边」:半径 50% 以内力度一致、整块平滑跟手,50%~100% 用 smoothstep 柔和减弱到 0,所以不会在笔刷中心拉出尖角。亮度通过 `ColorMatrixColorFilter` 给 RGB 通道加偏移实现。导出时在原图分辨率上用同一张网格再绘制一次。
 
 核心代码:[`LiquifyView.kt`](app/src/main/java/com/mrjackychung/nofancyretouch/LiquifyView.kt)。
 
@@ -40,7 +40,7 @@
 gradle assembleRelease
 ```
 
-推送 `v*` 标签(如 `v1.2.0`)会触发 GitHub Actions 自动编译并发布到 Releases。
+推送 `v*` 标签(如 `v1.2.1`)会触发 GitHub Actions 自动编译并发布到 Releases。
 
 ## 许可
 

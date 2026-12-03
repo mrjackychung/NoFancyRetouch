@@ -16,6 +16,7 @@ import android.view.View
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Free-form liquify canvas.
@@ -121,7 +122,7 @@ class LiquifyView @JvmOverloads constructor(
         bitmap = bm
         val w = bm.width.toFloat()
         val h = bm.height.toFloat()
-        val cell = max(w, h) / 90f
+        val cell = max(w, h) / 120f
         cols = ceil(w / cell).toInt().coerceAtLeast(2)
         rows = ceil(h / cell).toInt().coerceAtLeast(2)
         verts = FloatArray((cols + 1) * (rows + 1) * 2)
@@ -313,14 +314,31 @@ class LiquifyView @JvmOverloads constructor(
         return true
     }
 
-    /** Pushes vertices near (lastB) toward (tx, ty). All in bitmap coordinates. */
+    /**
+     * Pushes the brush area from the last point to (tx, ty), in bitmap coordinates.
+     * Long moves are split into small steps so the mesh never folds over itself.
+     */
     private fun push(tx: Float, ty: Float) {
-        val bm = bitmap ?: return
         val dx = tx - lastBx
         val dy = ty - lastBy
-        if (dx == 0f && dy == 0f) return
-
+        val len = sqrt(dx * dx + dy * dy)
+        if (len == 0f) return
         val radius = brushRadiusDp * resources.displayMetrics.density / scale
+        val steps = ceil(len / (radius * 0.15f)).toInt().coerceIn(1, 40)
+        val sx = dx / steps
+        val sy = dy / steps
+        repeat(steps) { applyStep(sx, sy, radius) }
+        lastBx = tx
+        lastBy = ty
+    }
+
+    /**
+     * One small push centred on (lastBx, lastBy). Falloff is a feathered "flat top":
+     * full strength inside [INNER] * radius, then a smoothstep down to 0 at the rim,
+     * so the whole brush area moves as one soft block (no pointy peak in the middle).
+     */
+    private fun applyStep(sx: Float, sy: Float, radius: Float) {
+        val bm = bitmap ?: return
         val r2 = radius * radius
         val maxX = bm.width.toFloat()
         val maxY = bm.height.toFloat()
@@ -339,13 +357,19 @@ class LiquifyView @JvmOverloads constructor(
                 val vy = verts[idx + 1] - lastBy
                 val d2 = vx * vx + vy * vy
                 if (d2 >= r2) continue
-                val t = 1f - d2 / r2
-                val w = t * t * strength
-                verts[idx] = min(maxX, max(0f, verts[idx] + dx * w))
-                verts[idx + 1] = min(maxY, max(0f, verts[idx + 1] + dy * w))
+                val u = (sqrt(d2) / radius - INNER) / (1f - INNER)
+                val t = u.coerceIn(0f, 1f)
+                val w = (1f - t * t * (3f - 2f * t)) * strength
+                verts[idx] = min(maxX, max(0f, verts[idx] + sx * w))
+                verts[idx + 1] = min(maxY, max(0f, verts[idx + 1] + sy * w))
             }
         }
-        lastBx = tx
-        lastBy = ty
+        lastBx += sx
+        lastBy += sy
+    }
+
+    private companion object {
+        /** Fraction of the brush radius that moves at full strength. */
+        const val INNER = 0.5f
     }
 }
