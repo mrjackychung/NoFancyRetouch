@@ -8,11 +8,14 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -121,23 +124,21 @@ class LiquifyView @JvmOverloads constructor(
     /** 0..1, how much of the finger movement is transferred to the pixels. */
     var strength = 0.2f
 
-    private var brightnessFilter: ColorMatrixColorFilter? = null
+    private var blendFilter: ColorMatrixColorFilter? = null
+    private val screenMode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+    private val multiplyMode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
 
-    /** -100..100, added to each RGB channel (0 = unchanged). */
+    /**
+     * -100..100. Applied as a midtone curve out = x * (1 + b * (1 - x)) (b = value / 100),
+     * done by blending the image over itself (Screen to brighten, Multiply to darken).
+     * Pure black and pure white never move, so raising it does not wash the picture out.
+     */
     var brightness = 0f
         set(value) {
             field = value
-            val o = value * 2.55f
-            brightnessFilter = if (value == 0f) null else ColorMatrixColorFilter(
-                ColorMatrix(
-                    floatArrayOf(
-                        1f, 0f, 0f, 0f, o,
-                        0f, 1f, 0f, 0f, o,
-                        0f, 0f, 1f, 0f, o,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-            )
+            val a = (abs(value) / 100f).coerceIn(0f, 1f)
+            blendFilter = if (value == 0f) null else
+                ColorMatrixColorFilter(ColorMatrix().apply { setScale(1f, 1f, 1f, a) })
             invalidate()
         }
 
@@ -201,8 +202,7 @@ class LiquifyView @JvmOverloads constructor(
     fun renderResult(): Bitmap? {
         val src = bitmap ?: return null
         val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        bitmapPaint.colorFilter = brightnessFilter
-        Canvas(out).drawBitmapMesh(src, cols, rows, verts, 0, null, 0, bitmapPaint)
+        drawMesh(Canvas(out), src, verts, brightness != 0f)
         return out
     }
 
@@ -265,13 +265,12 @@ class LiquifyView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         val bm = bitmap
         if (bm != null) {
-            bitmapPaint.colorFilter = if (showOriginal) null else brightnessFilter
             canvas.save()
             canvas.concat(viewMatrix)
-            canvas.drawBitmapMesh(
-                bm, cols, rows,
+            drawMesh(
+                canvas, bm,
                 if (showOriginal) origVerts else verts,
-                0, null, 0, bitmapPaint
+                !showOriginal && brightness != 0f
             )
             canvas.restore()
         }
@@ -281,6 +280,20 @@ class LiquifyView @JvmOverloads constructor(
             drawBrush(canvas, touchX, touchY, r)
         } else if (previewVisible) {
             drawBrush(canvas, width / 2f, height / 2f, r)
+        }
+    }
+
+    /** Draws the warped image, plus a second blended pass for brightness when needed. */
+    private fun drawMesh(canvas: Canvas, bm: Bitmap, v: FloatArray, withBrightness: Boolean) {
+        bitmapPaint.xfermode = null
+        bitmapPaint.colorFilter = null
+        canvas.drawBitmapMesh(bm, cols, rows, v, 0, null, 0, bitmapPaint)
+        if (withBrightness) {
+            bitmapPaint.xfermode = if (brightness > 0f) screenMode else multiplyMode
+            bitmapPaint.colorFilter = blendFilter
+            canvas.drawBitmapMesh(bm, cols, rows, v, 0, null, 0, bitmapPaint)
+            bitmapPaint.xfermode = null
+            bitmapPaint.colorFilter = null
         }
     }
 
