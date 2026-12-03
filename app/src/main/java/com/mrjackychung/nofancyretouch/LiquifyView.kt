@@ -4,18 +4,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import java.util.concurrent.Executors
 import android.view.View
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -124,23 +120,53 @@ class LiquifyView @JvmOverloads constructor(
     /** 0..1, how much of the finger movement is transferred to the pixels. */
     var strength = 0.2f
 
-    private var blendFilter: ColorMatrixColorFilter? = null
-    private val screenMode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
-    private val multiplyMode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+    // Brightness is a midtone curve applied through a lookup table on the CPU:
+    // out = x * (1 + b * (1 - x)), b = value / 100. Black and white never move.
+    private var basePixels: IntArray? = null
+    private var pw = 0
+    private var ph = 0
+    private var displayBitmap: Bitmap? = null
 
-    /**
-     * -100..100. Applied as a midtone curve out = x * (1 + b * (1 - x)) (b = value / 100),
-     * done by blending the image over itself (Screen to brighten, Multiply to darken).
-     * Pure black and pure white never move, so raising it does not wash the picture out.
-     */
+    @Volatile
+    private var version = 0
+    private val worker = Executors.newSingleThreadExecutor { r ->
+        Thread(r).apply { isDaemon = true }
+    }
+
+    /** -100..100 (0 = unchanged). */
     var brightness = 0f
         set(value) {
             field = value
-            val a = (abs(value) / 100f).coerceIn(0f, 1f)
-            blendFilter = if (value == 0f) null else
-                ColorMatrixColorFilter(ColorMatrix().apply { setScale(1f, 1f, 1f, a) })
-            invalidate()
+            refreshDisplay()
         }
+
+    private fun refreshDisplay() {
+        val full = bitmap
+        val base = basePixels
+        val v = ++version
+        if (full == null || base == null || brightness == 0f) {
+            displayBitmap = full
+            invalidate()
+            return
+        }
+        val b = brightness / 100f
+        val w = pw
+        val h = ph
+        worker.execute {
+            if (v != version) return@execute
+            val lut = buildLut(b)
+            val out = IntArray(base.size)
+            applyLut(base, out, base.size, lut)
+            if (v != version) return@execute
+            val bmp = Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+            post {
+                if (v == version) {
+                    displayBitmap = bmp
+                    invalidate()
+                }
+            }
+        }
+    }
 
     var showOriginal = false
         set(value) {
@@ -161,6 +187,15 @@ class LiquifyView @JvmOverloads constructor(
 
     fun setImage(bm: Bitmap) {
         bitmap = bm
+        val longSide = max(bm.width, bm.height).toFloat()
+        val sc = min(1f, PREVIEW_SIDE / longSide)
+        pw = (bm.width * sc).toInt().coerceAtLeast(1)
+        ph = (bm.height * sc).toInt().coerceAtLeast(1)
+        val small = if (pw == bm.width && ph == bm.height) bm
+        else Bitmap.createScaledBitmap(bm, pw, ph, true)
+        basePixels = IntArray(pw * ph).also { small.getPixels(it, 0, pw, 0, 0, pw, ph) }
+        if (small !== bm) small.recycle()
+        displayBitmap = bm
         val w = bm.width.toFloat()
         val h = bm.height.toFloat()
         val cell = max(w, h) / 120f
@@ -177,6 +212,7 @@ class LiquifyView @JvmOverloads constructor(
         origVerts = verts.clone()
         undoStack.clear()
         updateMatrix()
+        brightness = 0f
         onHistoryChanged?.invoke()
         invalidate()
     }
@@ -202,7 +238,21 @@ class LiquifyView @JvmOverloads constructor(
     fun renderResult(): Bitmap? {
         val src = bitmap ?: return null
         val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        drawMesh(Canvas(out), src, verts, brightness != 0f)
+        Canvas(out).drawBitmapMesh(src, cols, rows, verts, 0, null, 0, bitmapPaint)
+        if (brightness != 0f) {
+            val lut = buildLut(brightness / 100f)
+            val w = out.width
+            val h = out.height
+            val strip = IntArray(w * 256)
+            var y = 0
+            while (y < h) {
+                val n = min(256, h - y)
+                out.getPixels(strip, 0, w, 0, y, w, n)
+                applyLut(strip, strip, w * n, lut)
+                out.setPixels(strip, 0, w, 0, y, w, n)
+                y += n
+            }
+        }
         return out
     }
 
@@ -267,10 +317,11 @@ class LiquifyView @JvmOverloads constructor(
         if (bm != null) {
             canvas.save()
             canvas.concat(viewMatrix)
-            drawMesh(
-                canvas, bm,
+            val tex = if (showOriginal) bm else (displayBitmap ?: bm)
+            canvas.drawBitmapMesh(
+                tex, cols, rows,
                 if (showOriginal) origVerts else verts,
-                !showOriginal && brightness != 0f
+                0, null, 0, bitmapPaint
             )
             canvas.restore()
         }
@@ -283,17 +334,19 @@ class LiquifyView @JvmOverloads constructor(
         }
     }
 
-    /** Draws the warped image, plus a second blended pass for brightness when needed. */
-    private fun drawMesh(canvas: Canvas, bm: Bitmap, v: FloatArray, withBrightness: Boolean) {
-        bitmapPaint.xfermode = null
-        bitmapPaint.colorFilter = null
-        canvas.drawBitmapMesh(bm, cols, rows, v, 0, null, 0, bitmapPaint)
-        if (withBrightness) {
-            bitmapPaint.xfermode = if (brightness > 0f) screenMode else multiplyMode
-            bitmapPaint.colorFilter = blendFilter
-            canvas.drawBitmapMesh(bm, cols, rows, v, 0, null, 0, bitmapPaint)
-            bitmapPaint.xfermode = null
-            bitmapPaint.colorFilter = null
+    private fun buildLut(b: Float): IntArray = IntArray(256) { i ->
+        val x = i / 255f
+        val y = x * (1f + b * (1f - x))
+        (y * 255f + 0.5f).toInt().coerceIn(0, 255)
+    }
+
+    private fun applyLut(src: IntArray, dst: IntArray, n: Int, lut: IntArray) {
+        for (i in 0 until n) {
+            val c = src[i]
+            dst[i] = (c and -0x1000000) or
+                (lut[(c shr 16) and 0xFF] shl 16) or
+                (lut[(c shr 8) and 0xFF] shl 8) or
+                lut[c and 0xFF]
         }
     }
 
@@ -436,5 +489,8 @@ class LiquifyView @JvmOverloads constructor(
     private companion object {
         /** Fraction of the brush radius that moves at full strength. */
         const val INNER = 0.5f
+
+        /** Long side of the downscaled copy used for the live brightness preview. */
+        const val PREVIEW_SIDE = 1600f
     }
 }
