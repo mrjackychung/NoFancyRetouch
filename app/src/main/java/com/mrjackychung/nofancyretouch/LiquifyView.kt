@@ -74,12 +74,52 @@ class LiquifyView @JvmOverloads constructor(
         strokeWidth = 4f * resources.displayMetrics.density
         color = 0x66000000
     }
+    private val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * resources.displayMetrics.density
+        color = 0xB3FFFFFF.toInt()
+    }
+    private val innerShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * resources.displayMetrics.density
+        color = 0x40000000
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+
+    private var previewVisible = false
+    private var previewPinned = false
+    private val hidePreview = Runnable {
+        previewVisible = false
+        invalidate()
+    }
+
+    /** Shows the brush circle in the middle of the view (used while adjusting the size slider). */
+    fun showBrushPreview() {
+        previewVisible = true
+        removeCallbacks(hidePreview)
+        if (!previewPinned) postDelayed(hidePreview, 1000)
+        invalidate()
+    }
+
+    /** Keeps the preview visible until [releaseBrushPreview] (finger is on the slider). */
+    fun pinBrushPreview() {
+        previewPinned = true
+        showBrushPreview()
+    }
+
+    fun releaseBrushPreview() {
+        previewPinned = false
+        showBrushPreview()
+    }
 
     /** Brush radius in dp. */
     var brushRadiusDp = 48f
 
     /** 0..1, how much of the finger movement is transferred to the pixels. */
-    var strength = 0.8f
+    var strength = 0.2f
 
     private var brightnessFilter: ColorMatrixColorFilter? = null
 
@@ -223,22 +263,34 @@ class LiquifyView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
-        val bm = bitmap ?: return
-        bitmapPaint.colorFilter = if (showOriginal) null else brightnessFilter
-        canvas.save()
-        canvas.concat(viewMatrix)
-        canvas.drawBitmapMesh(
-            bm, cols, rows,
-            if (showOriginal) origVerts else verts,
-            0, null, 0, bitmapPaint
-        )
-        canvas.restore()
-
-        if (touching) {
-            val r = brushRadiusDp * resources.displayMetrics.density
-            canvas.drawCircle(touchX, touchY, r, ringShadow)
-            canvas.drawCircle(touchX, touchY, r, ringPaint)
+        val bm = bitmap
+        if (bm != null) {
+            bitmapPaint.colorFilter = if (showOriginal) null else brightnessFilter
+            canvas.save()
+            canvas.concat(viewMatrix)
+            canvas.drawBitmapMesh(
+                bm, cols, rows,
+                if (showOriginal) origVerts else verts,
+                0, null, 0, bitmapPaint
+            )
+            canvas.restore()
         }
+
+        val r = brushRadiusDp * resources.displayMetrics.density
+        if (touching) {
+            drawBrush(canvas, touchX, touchY, r)
+        } else if (previewVisible) {
+            drawBrush(canvas, width / 2f, height / 2f, r)
+        }
+    }
+
+    /** Outer ring = brush edge, faint inner ring = area that moves at full strength. */
+    private fun drawBrush(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+        canvas.drawCircle(cx, cy, r, ringShadow)
+        canvas.drawCircle(cx, cy, r, ringPaint)
+        canvas.drawCircle(cx, cy, r * INNER, innerShadow)
+        canvas.drawCircle(cx, cy, r * INNER, innerPaint)
+        canvas.drawCircle(cx, cy, 2.5f * resources.displayMetrics.density, dotPaint)
     }
 
     private fun toBitmap(x: Float, y: Float): FloatArray {

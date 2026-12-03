@@ -56,9 +56,15 @@ class MainActivity : AppCompatActivity() {
         }
         hint.setOnClickListener { findViewById<Button>(R.id.btnPick).performClick() }
 
-        findViewById<Slider>(R.id.sliderSize).addOnChangeListener { _, v, _ ->
+        val sliderSize = findViewById<Slider>(R.id.sliderSize)
+        sliderSize.addOnChangeListener { _, v, _ ->
             liquify.brushRadiusDp = v
+            liquify.showBrushPreview()
         }
+        sliderSize.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+            override fun onStartTrackingTouch(slider: Slider) = liquify.pinBrushPreview()
+            override fun onStopTrackingTouch(slider: Slider) = liquify.releaseBrushPreview()
+        })
         findViewById<Slider>(R.id.sliderStrength).addOnChangeListener { _, v, _ ->
             liquify.strength = v
         }
